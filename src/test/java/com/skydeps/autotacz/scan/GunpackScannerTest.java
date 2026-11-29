@@ -123,6 +123,19 @@ class GunpackScannerTest {
         assertFalse(result.hasFailures());
     }
 
+    @Test
+    @DisplayName("忽略残留的 .bak 备份目录")
+    void ignoresBackupDirectories(@TempDir Path gameDir) throws IOException {
+        Path tacz = gameDir.resolve("tacz");
+        writeDirPack(tacz.resolve("mw4"), "mw4", "MW4", "1.0.0", "Author", "rifle", 1, 0, 0);
+        writeDirPack(tacz.resolve("mw4.bak"), "mw4", "MW4", "0.9.0", "Author", "rifle", 1, 0, 0);
+
+        GunpackScanner.ScanResult result = new GunpackScanner(tacz, false).scan();
+
+        assertEquals(1, result.packs().size());
+        assertEquals("1.0.0", result.packs().get(0).pack().version());
+    }
+
     /**
      * 按 TACZ 布局造一个目录形态枪包。
      *

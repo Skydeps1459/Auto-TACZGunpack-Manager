@@ -121,7 +121,12 @@ public final class GunpackService {
             throw new IOException("目标已存在同名枪包，拒绝覆盖: " + to);
         }
 
-        Files.move(from, to, StandardCopyOption.ATOMIC_MOVE);
+        try {
+            Files.move(from, to, StandardCopyOption.ATOMIC_MOVE);
+        } catch (IOException atomicFailed) {
+            LOGGER.debug("原子移动失败，降级为普通移动: {}", atomicFailed.getMessage());
+            Files.move(from, to);
+        }
         LOGGER.info("{} -> {}", from, to);
 
         // 移动后路径变了，需要重新扫描该条目以得到正确的 source

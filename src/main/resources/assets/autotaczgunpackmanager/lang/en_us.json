@@ -8,5 +8,11 @@
   "autotacz.starter.update": "Update Selected (%s)",
   "autotacz.starter.refresh": "Check Again",
   "autotacz.starter.retry": "Retry",
-  "autotacz.starter.none": "All gunpacks are up to date"
+  "autotacz.starter.none": "All gunpacks are up to date",
+  "autotacz.starter.preparing": "Preparing...",
+  "autotacz.starter.done_progress": "Done",
+  "autotacz.starter.updating": "Updating %s (%s/%s)",
+  "autotacz.starter.apply_summary": "Update complete: %s/%s succeeded",
+  "autotacz.starter.apply_failed": "Update failed: %s",
+  "autotacz.starter.scroll_hint": "%s-%s / %s  Scroll"
 }

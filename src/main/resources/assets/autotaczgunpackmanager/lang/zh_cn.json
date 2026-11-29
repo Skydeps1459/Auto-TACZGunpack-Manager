@@ -8,5 +8,11 @@
   "autotacz.starter.update": "更新选中 (%s)",
   "autotacz.starter.refresh": "重新检查",
   "autotacz.starter.retry": "重试",
-  "autotacz.starter.none": "所有枪包均为最新"
+  "autotacz.starter.none": "所有枪包均为最新",
+  "autotacz.starter.preparing": "准备中…",
+  "autotacz.starter.done_progress": "完成",
+  "autotacz.starter.updating": "正在更新 %s (%s/%s)",
+  "autotacz.starter.apply_summary": "更新完成：%s/%s 成功",
+  "autotacz.starter.apply_failed": "更新过程出错：%s",
+  "autotacz.starter.scroll_hint": "%s-%s / %s  滚轮翻页"
 }

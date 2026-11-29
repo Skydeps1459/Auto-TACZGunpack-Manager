@@ -55,11 +55,14 @@ public final class StarterScreen extends Screen {
     @Nullable
     private CompletableFuture<List<UpdateApplier.ApplyResult>> applyTask;
 
-    private volatile String applyProgress = "";
+    private volatile Component applyProgress = Component.empty();
     private volatile boolean applying;
 
     @Nullable
-    private List<UpdateApplier.ApplyResult> applyResults;
+    private volatile List<UpdateApplier.ApplyResult> applyResults;
+
+    @Nullable
+    private volatile String applyError;
 
     /** 是否已因「无更新且 autoContinue 开启」自动放行，避免每帧重复调度。 */
     private boolean autoProceeded;
@@ -108,7 +111,7 @@ public final class StarterScreen extends Screen {
         // 无更新且开启了 autoContinue：不弹空窗口，直接放行进游戏。
         // 放在这里而不是 init()，是因为检查是异步的——init 时状态通常还是
         // IDLE，只有刷新时才知道结果。autoProceeded 保证只调度一次。
-        if (!autoProceeded && !applying && applyResults == null
+        if (!autoProceeded && !applying && applyResults == null && applyError == null
                 && checker.canProceedAutomatically()) {
             autoProceeded = true;
             // 不能在 render 过程中直接 setScreen：那会在遍历 renderables 时
@@ -119,6 +122,14 @@ public final class StarterScreen extends Screen {
             return;
         }
         if (autoProceeded) {
+            return;
+        }
+
+        if (applyResults != null || applyError != null) {
+            primaryButton.setMessage(Component.translatable("autotacz.starter.enter"));
+            primaryButton.active = true;
+            secondaryButton.setMessage(Component.translatable("autotacz.starter.refresh"));
+            secondaryButton.active = true;
             return;
         }
 
@@ -156,6 +167,10 @@ public final class StarterScreen extends Screen {
     }
 
     private void onPrimary() {
+        if (applyResults != null || applyError != null) {
+            enterGame();
+            return;
+        }
         UpdateChecker.Status status = checker.status();
         if (status == UpdateChecker.Status.DONE) {
             List<UpdateChecker.Candidate> selected = selectedCandidates();
@@ -170,6 +185,10 @@ public final class StarterScreen extends Screen {
     }
 
     private void onSecondary() {
+        if (applyResults != null || applyError != null) {
+            retry();
+            return;
+        }
         UpdateChecker.Status status = checker.status();
         if (status == UpdateChecker.Status.DONE && selectedCandidates().isEmpty()) {
             retry();
@@ -193,6 +212,7 @@ public final class StarterScreen extends Screen {
     private void retry() {
         excluded.clear();
         applyResults = null;
+        applyError = null;
         scrollOffset = 0;
         checker.startAsync(this::refreshButtons);
     }
@@ -205,16 +225,27 @@ public final class StarterScreen extends Screen {
      */
     private void startApply(List<UpdateChecker.Candidate> selected) {
         applying = true;
-        applyProgress = "准备中…";
+        applyError = null;
+        applyProgress = Component.translatable("autotacz.starter.preparing");
         refreshButtons();
 
         applyTask = CompletableFuture.supplyAsync(() -> applier.applyAll(selected, (done, total, name) -> {
-            applyProgress = done >= total ? "完成" : "正在更新 " + name + " (" + (done + 1) + "/" + total + ")";
+            applyProgress = done >= total
+                    ? Component.translatable("autotacz.starter.done_progress")
+                    : Component.translatable("autotacz.starter.updating", name, done + 1, total);
         }));
         applyTask.whenComplete((results, error) -> {
             applying = false;
-            applyResults = results;
-            applyProgress = "";
+            if (error != null) {
+                Throwable cause = error.getCause() != null ? error.getCause() : error;
+                String msg = cause.getMessage();
+                applyError = (msg == null || msg.isBlank())
+                        ? cause.getClass().getSimpleName()
+                        : cause.getClass().getSimpleName() + ": " + msg;
+            } else {
+                applyResults = results;
+            }
+            applyProgress = Component.empty();
         });
     }
 
@@ -249,7 +280,12 @@ public final class StarterScreen extends Screen {
         drawPanel(graphics);
 
         if (applying) {
-            graphics.drawCenteredString(font, Component.literal(applyProgress),
+            graphics.drawCenteredString(font, applyProgress,
+                    width / 2, panelTop + panelHeight / 2, 0xFFFFFF);
+        } else if (applyError != null) {
+            graphics.drawCenteredString(font,
+                    Component.translatable("autotacz.starter.apply_failed", applyError)
+                            .withStyle(ChatFormatting.RED),
                     width / 2, panelTop + panelHeight / 2, 0xFFFFFF);
         } else if (applyResults != null) {
             drawResults(graphics);
@@ -274,7 +310,7 @@ public final class StarterScreen extends Screen {
         }
         long ok = results.stream().filter(UpdateApplier.ApplyResult::ok).count();
         graphics.drawCenteredString(font,
-                Component.literal("更新完成：" + ok + "/" + results.size() + " 成功")
+                Component.translatable("autotacz.starter.apply_summary", ok, results.size())
                         .withStyle(ok == results.size() ? ChatFormatting.GREEN : ChatFormatting.YELLOW),
                 width / 2, panelTop + 14, 0xFFFFFF);
 
@@ -325,14 +361,33 @@ public final class StarterScreen extends Screen {
 
             graphics.drawString(font, candidate.displayLine(), panelLeft + 24, rowY + 4,
                     checked ? 0xFFFFFF : 0x777777, false);
+
+            long sizeBytes = candidate.remote().sizeBytes();
+            if (sizeBytes > 0) {
+                String sizeText = formatSize(sizeBytes);
+                int sizeWidth = font.width(sizeText);
+                graphics.drawString(font, sizeText, panelLeft + PANEL_WIDTH - 10 - sizeWidth,
+                        rowY + 4, checked ? 0xAAAAAA : 0x555555, false);
+            }
         }
 
         // 滚动提示
         if (candidates.size() > visibleRows) {
-            String hint = (scrollOffset + 1) + "-" + end + " / " + candidates.size() + "  滚轮翻页";
+            Component hint = Component.translatable(
+                    "autotacz.starter.scroll_hint", scrollOffset + 1, end, candidates.size());
             graphics.drawString(font, hint, panelLeft + 8,
                     panelTop + panelHeight - 12, 0x888888, false);
         }
+    }
+
+    private static String formatSize(long bytes) {
+        if (bytes < 1024) {
+            return bytes + " B";
+        }
+        if (bytes < 1024 * 1024) {
+            return String.format(java.util.Locale.ROOT, "%.1f KB", bytes / 1024.0);
+        }
+        return String.format(java.util.Locale.ROOT, "%.1f MB", bytes / (1024.0 * 1024.0));
     }
 
     private int listTop() {
@@ -353,7 +408,7 @@ public final class StarterScreen extends Screen {
 
     @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
-        if (button == 0 && !applying && applyResults == null
+        if (button == 0 && !applying && applyResults == null && applyError == null
                 && checker.status() == UpdateChecker.Status.DONE) {
             List<UpdateChecker.Candidate> candidates = checker.candidates();
             int visibleRows = visibleRowCount();

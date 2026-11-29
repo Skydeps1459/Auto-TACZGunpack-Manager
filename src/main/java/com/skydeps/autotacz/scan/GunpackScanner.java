@@ -131,6 +131,7 @@ public final class GunpackScanner {
         List<Path> candidates = new ArrayList<>();
         try (Stream<Path> stream = Files.list(area)) {
             stream.filter(p -> !isHidden(p))
+                    .filter(p -> !isBackup(p))
                     .filter(p -> Files.isDirectory(p) || isZip(p))
                     .sorted()
                     .forEach(candidates::add);
@@ -157,6 +158,11 @@ public final class GunpackScanner {
     private static boolean isHidden(Path path) {
         Path name = path.getFileName();
         return name == null || name.toString().startsWith(".");
+    }
+
+    private static boolean isBackup(Path path) {
+        Path name = path.getFileName();
+        return name != null && name.toString().toLowerCase(Locale.ROOT).endsWith(".bak");
     }
 
     private static boolean isZip(Path path) {

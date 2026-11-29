@@ -6,7 +6,8 @@ import com.mojang.brigadier.context.CommandContext;
 import com.mojang.brigadier.suggestion.SuggestionProvider;
 import com.skydeps.autotacz.model.InstalledPack;
 import com.skydeps.autotacz.model.PackState;
-import com.skydeps.autotacz.remote.JsonManifestSource;
+import com.skydeps.autotacz.remote.GunpackRemoteSource;
+import com.skydeps.autotacz.remote.HttpFetcher;
 import com.skydeps.autotacz.remote.RemotePack;
 import com.skydeps.autotacz.scan.GunpackIndex;
 import com.skydeps.autotacz.scan.GunpackScanner;
@@ -24,13 +25,12 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
-import java.net.URI;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 
 /**
  * {@code /taczpack} 命令入口。
@@ -115,11 +115,19 @@ public final class TaczPackCommand {
                         .then(Commands.argument("namespace", StringArgumentType.word())
                                 .suggests(NAMESPACE_SUGGESTIONS)
                                 .executes(ctx -> update(ctx,
-                                        StringArgumentType.getString(ctx, "namespace"), null))))
+                                        StringArgumentType.getString(ctx, "namespace"), null))
+                                .then(Commands.argument("manifest", StringArgumentType.greedyString())
+                                        .executes(ctx -> update(ctx,
+                                                StringArgumentType.getString(ctx, "namespace"),
+                                                StringArgumentType.getString(ctx, "manifest"))))))
                 .then(Commands.literal("install")
                         .then(Commands.argument("namespace", StringArgumentType.word())
                                 .executes(ctx -> install(ctx,
-                                        StringArgumentType.getString(ctx, "namespace"), null))))
+                                        StringArgumentType.getString(ctx, "namespace"), null))
+                                .then(Commands.argument("manifest", StringArgumentType.greedyString())
+                                        .executes(ctx -> install(ctx,
+                                                StringArgumentType.getString(ctx, "namespace"),
+                                                StringArgumentType.getString(ctx, "manifest"))))))
                 .then(Commands.literal("rescan")
                         .executes(ctx -> rescan(ctx)))
         );
@@ -316,60 +324,60 @@ public final class TaczPackCommand {
     }
 
     private int check(CommandContext<CommandSourceStack> ctx, @Nullable String manifest) {
-        try {
-            JsonManifestSource source = source(manifest);
+        List<InstalledPack> snapshot = safeIndex().all();
+        send(ctx, Component.literal("正在检查远程更新…").withStyle(ChatFormatting.GRAY));
+        runAsync(ctx, () -> {
+            GunpackRemoteSource source = source(manifest);
             List<GunpackService.UpdateInfo> updates = new ArrayList<>();
-            for (InstalledPack pack : safeIndex().all()) {
+            for (InstalledPack pack : snapshot) {
                 Optional<GunpackService.UpdateInfo> info = service.checkUpdate(source, pack.namespace());
                 info.ifPresent(updates::add);
             }
-            if (updates.isEmpty()) {
-                send(ctx, Component.literal("所有枪包均为最新").withStyle(ChatFormatting.GREEN));
-                return 0;
-            }
-            send(ctx, Component.literal("发现 " + updates.size() + " 个可更新:").withStyle(ChatFormatting.GOLD));
-            updates.forEach(u -> send(ctx, Component.literal(u.describe())));
-            return updates.size();
-        } catch (IOException e) {
-            sendError(ctx, "检查更新失败: " + describe(e));
-            return 0;
-        }
+            replyOnServer(ctx, () -> {
+                if (updates.isEmpty()) {
+                    send(ctx, Component.literal("所有枪包均为最新").withStyle(ChatFormatting.GREEN));
+                    return;
+                }
+                send(ctx, Component.literal("发现 " + updates.size() + " 个可更新:").withStyle(ChatFormatting.GOLD));
+                updates.forEach(u -> send(ctx, Component.literal(u.describe())));
+            });
+        }, "检查更新失败");
+        return 1;
     }
 
     private int update(CommandContext<CommandSourceStack> ctx, String namespace, @Nullable String manifest) {
-        try {
-            JsonManifestSource source = source(manifest);
+        send(ctx, Component.literal("正在检查并更新 " + namespace + "…").withStyle(ChatFormatting.GRAY));
+        runAsync(ctx, () -> {
+            GunpackRemoteSource source = source(manifest);
             Optional<GunpackService.UpdateInfo> info = service.checkUpdate(source, namespace);
             if (info.isEmpty()) {
-                send(ctx, Component.literal(namespace + " 已是最新或不在远程源中").withStyle(ChatFormatting.GRAY));
-                return 0;
+                replyOnServer(ctx, () ->
+                        send(ctx, Component.literal(namespace + " 已是最新或不在远程源中").withStyle(ChatFormatting.GRAY)));
+                return;
             }
             InstalledPack updated = service.applyUpdate(info.get());
-            send(ctx, Component.literal("已更新 " + updated.pack().displayName()
-                    + " -> v" + updated.pack().version()).withStyle(ChatFormatting.GREEN));
-            return 1;
-        } catch (IOException e) {
-            sendError(ctx, "更新失败: " + describe(e));
-            return 0;
-        }
+            replyOnServer(ctx, () ->
+                    send(ctx, Component.literal("已更新 " + updated.pack().displayName()
+                            + " -> v" + updated.pack().version()).withStyle(ChatFormatting.GREEN)));
+        }, "更新失败");
+        return 1;
     }
 
     private int install(CommandContext<CommandSourceStack> ctx, String namespace, @Nullable String manifest) {
-        try {
-            JsonManifestSource source = source(manifest);
+        send(ctx, Component.literal("正在从远程源安装 " + namespace + "…").withStyle(ChatFormatting.GRAY));
+        runAsync(ctx, () -> {
+            GunpackRemoteSource source = source(manifest);
             RemotePack remote = source.findByNamespace(namespace);
             if (remote == null) {
-                sendError(ctx, "远程源中没有 " + namespace);
-                return 0;
+                replyOnServer(ctx, () -> sendError(ctx, "远程源中没有 " + namespace));
+                return;
             }
             InstalledPack installed = service.install(remote);
-            send(ctx, Component.literal("已安装 " + installed.pack().displayName()
-                    + " v" + installed.pack().version()).withStyle(ChatFormatting.GREEN));
-            return 1;
-        } catch (IOException e) {
-            sendError(ctx, "安装失败: " + describe(e));
-            return 0;
-        }
+            replyOnServer(ctx, () ->
+                    send(ctx, Component.literal("已安装 " + installed.pack().displayName()
+                            + " v" + installed.pack().version()).withStyle(ChatFormatting.GREEN)));
+        }, "安装失败");
+        return 1;
     }
 
     private int rescan(CommandContext<CommandSourceStack> ctx) {
@@ -386,14 +394,39 @@ public final class TaczPackCommand {
     /**
      * 构造远程源。
      *
-     * <p>未指定清单时使用仓库内的默认清单地址；
+     * <p>未指定清单时按「jsDelivr 主地址 → 备用地址」顺序加载；
      * 允许玩家传自定义 URL，便于自建镜像。
      */
-    private static JsonManifestSource source(@Nullable String manifest) throws IOException {
-        URI uri = (manifest == null || manifest.isBlank())
-                ? ExportSupport.DEFAULT_MANIFEST
-                : URI.create(manifest.trim());
-        return new JsonManifestSource("manifest", uri, new com.skydeps.autotacz.remote.HttpFetcher());
+    private static GunpackRemoteSource source(@Nullable String manifest) throws IOException {
+        return ExportSupport.loadManifestSource(manifest, new HttpFetcher());
+    }
+
+    @FunctionalInterface
+    private interface AsyncIoTask {
+        void run() throws IOException;
+    }
+
+    /** 在后台线程执行网络/下载任务，避免阻塞服务器主线程。 */
+    private static void runAsync(CommandContext<CommandSourceStack> ctx,
+                                 AsyncIoTask task,
+                                 String errorPrefix) {
+        CompletableFuture.runAsync(() -> {
+            try {
+                task.run();
+            } catch (IOException | RuntimeException e) {
+                LOGGER.warn("{}: {}", errorPrefix, describe(e));
+                replyOnServer(ctx, () -> sendError(ctx, errorPrefix + ": " + describe(e)));
+            }
+        });
+    }
+
+    private static void replyOnServer(CommandContext<CommandSourceStack> ctx, Runnable action) {
+        var server = ctx.getSource().getServer();
+        if (server != null) {
+            server.execute(action);
+        } else {
+            action.run();
+        }
     }
 
     /**
